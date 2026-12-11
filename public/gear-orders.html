@@ -80,7 +80,7 @@
         + hats.map(function (k) { return '<div class="chip"><b>' + data.make.hats[k] + '</b>' + esc(k) + '</div>'; }).join('')
       : '<span class="muted">Nothing waiting.</span>';
     var open = data.orders.filter(function (o) { return o.status !== 'done'; });
-    $('tabs').innerHTML = [['open', 'Open (' + open.length + ')'], ['ship', '📦 Ship'], ['local', '🚚 Local'], ['pickup', '🏪 Pickup'], ['done', 'Done'], ['all', 'All']].map(function (t) {
+    $('tabs').innerHTML = [['open', 'Open (' + open.length + ')'], ['ship', '📦 Ship'], ['pickup', '🏪 Pickup'], ['done', 'Done'], ['all', 'All']].map(function (t) {
       return '<button class="tab' + (tab === t[0] ? ' on' : '') + '" onclick="tab=\'' + t[0] + '\';render()">' + t[1] + '</button>';
     }).join('') + '<button class="tab" onclick="window.print()">🖨 Print</button>';
     var rows = data.orders.filter(function (o) {
