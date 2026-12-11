@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Gear Orders — Holmdale Pro Rodeo</title>
+<!-- Hoodies and hats sold with 2027 tickets (Gear Up Pack). API: /api/gear-orders (admin/manager). -->
+<script>
+  (function () {
+    var t = localStorage.getItem('auth_token');
+    if (!t) { location.href = 'login.html'; return; }
+    try { var p = JSON.parse(atob(t.split('.')[1])); if (p.exp && p.exp < Date.now() / 1000) location.href = 'login.html'; } catch (e) { location.href = 'login.html'; }
+  })();
+</script>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #f5f5f4; color: #1c1917; }
+  .top { background: #1c1917; color: #fff; padding: 16px; }
+  .top-in { max-width: 1100px; margin: 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .top h1 { font-size: 19px; } .top a { color: #22c55e; text-decoration: none; font-size: 14px; }
+  .wrap { max-width: 1100px; margin: 0 auto; padding: 16px; display: grid; gap: 16px; }
+  .card { background: #fff; border-radius: 12px; padding: 16px; box-shadow: 0 2px 8px rgba(0,0,0,.05); }
+  .card h2 { font-size: 15px; margin-bottom: 10px; }
+  .make { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip { background: #f5f5f4; border-radius: 8px; padding: 8px 12px; font-size: 14px; }
+  .chip b { font-size: 17px; margin-right: 6px; }
+  .tabs { display: flex; gap: 8px; flex-wrap: wrap; }
+  .tab { padding: 8px 14px; border-radius: 20px; border: 2px solid #e7e5e4; background: #fff; font-weight: 700; font-size: 14px; cursor: pointer; }
+  .tab.on { background: #1c1917; color: #fff; border-color: #1c1917; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 10px 8px; font-size: 14px; border-top: 1px solid #f0efee; vertical-align: top; }
+  th { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: #78716c; border-top: 0; }
+  .muted { color: #78716c; font-size: 12px; }
+  .pill { display: inline-block; font-size: 12px; font-weight: 700; padding: 2px 8px; border-radius: 20px; }
+  .p-to_make { background: #fef3c7; color: #92400e; } .p-ready, .p-shipped { background: #dbeafe; color: #1e40af; } .p-done { background: #dcfce7; color: #166534; }
+  .btn { padding: 7px 10px; font-size: 13px; font-weight: 700; border: 0; border-radius: 7px; cursor: pointer; background: #16a34a; color: #fff; margin: 2px 4px 2px 0; }
+  .btn.ghost { background: #fff; color: #1c1917; border: 2px solid #e7e5e4; }
+  .scroll { overflow-x: auto; }
+  .empty { text-align: center; padding: 30px; color: #78716c; }
+  .toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: #1c1917; color: #fff; padding: 11px 16px; border-radius: 10px; font-size: 14px; display: none; }
+  .toast.err { background: #b91c1c; }
+  @media print { .top a, .tabs, .btn { display: none; } body { background: #fff; } .card { box-shadow: none; } }
+</style>
+</head>
+<body>
+<header class="top"><div class="top-in"><h1>🧥 Gear Orders</h1><a href="index.html">← Staff Portal</a></div></header>
+<div class="wrap">
+  <section class="card"><h2>Still to make</h2><div class="make" id="make"></div></section>
+  <div class="tabs" id="tabs"></div>
+  <section class="card scroll" id="list"></section>
+</div>
+<div class="toast" id="toast"></div>
+<script>
+  var API = 'https://api.holmdalerodeo.ca/api/gear-orders';
+  var data = { orders: [], make: { hoodies: {}, hats: {} } }, tab = 'open';
+  var HOW = { ship: '📦 Ship', local: '🚚 Local drop-off', pickup: '🏪 Pickup' };
+  var STATUS = { to_make: 'To make', ready: 'Ready', shipped: 'Shipped', done: 'Done' };
+  function $(id) { return document.getElementById(id); }
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function day(d) { return d ? new Date(d).toLocaleDateString('en-CA', { month: 'short', day: 'numeric' }) : ''; }
+  function toast(m, err) { var t = $('toast'); t.textContent = m; t.className = 'toast' + (err ? ' err' : ''); t.style.display = 'block'; clearTimeout(t._h); t._h = setTimeout(function () { t.style.display = 'none'; }, 3500); }
+
+  async function call(path, opts) {
+    opts = opts || {};
+    var r = await fetch(API + path, Object.assign({}, opts, { headers: { Authorization: 'Bearer ' + localStorage.getItem('auth_token'), 'Content-Type': 'application/json' } }));
+    if (r.status === 401) { location.href = 'login.html'; throw new Error('signed out'); }
+    var d = await r.json().catch(function () { return {}; });
+    if (r.status === 403) throw new Error('Admins and managers only.');
+    if (!r.ok) throw new Error(d.error || 'Something went wrong.');
+    return d;
+  }
+  async function load() {
+    try { data = await call(''); render(); }
+    catch (e) { $('list').innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; }
+  }
+  function render() {
+    var h = Object.keys(data.make.hoodies).sort(), hats = Object.keys(data.make.hats).sort();
+    $('make').innerHTML = (h.length || hats.length)
+      ? h.map(function (k) { return '<div class="chip"><b>' + data.make.hoodies[k] + '</b>Hoodie ' + esc(k) + '</div>'; }).join('')
+        + hats.map(function (k) { return '<div class="chip"><b>' + data.make.hats[k] + '</b>' + esc(k) + '</div>'; }).join('')
+      : '<span class="muted">Nothing waiting.</span>';
+    var open = data.orders.filter(function (o) { return o.status !== 'done'; });
+    $('tabs').innerHTML = [['open', 'Open (' + open.length + ')'], ['ship', '📦 Ship'], ['local', '🚚 Local'], ['pickup', '🏪 Pickup'], ['done', 'Done'], ['all', 'All']].map(function (t) {
+      return '<button class="tab' + (tab === t[0] ? ' on' : '') + '" onclick="tab=\'' + t[0] + '\';render()">' + t[1] + '</button>';
+    }).join('') + '<button class="tab" onclick="window.print()">🖨 Print</button>';
+    var rows = data.orders.filter(function (o) {
+      if (tab === 'all') return true; if (tab === 'done') return o.status === 'done';
+      if (tab === 'open') return o.status !== 'done'; return o.method === tab && o.status !== 'done';
+    });
+    if (!rows.length) { $('list').innerHTML = '<div class="empty">No orders here.</div>'; return; }
+    $('list').innerHTML = '<table><thead><tr><th>Order</th><th>Gear</th><th>Delivery</th><th>Status</th><th></th></tr></thead><tbody>' + rows.map(function (o) {
+      var a = o.address, addr = a ? esc(a.street) + '<br>' + esc(a.city) + ', ' + esc(a.province) + ' ' + esc(a.postal_code) : '';
+      var btns = '';
+      if (o.status === 'to_make') btns += o.method === 'ship'
+        ? '<button class="btn" onclick="ship(\'' + o.order_id + '\')">Mark shipped</button>'
+        : '<button class="btn" onclick="act(\'' + o.order_id + '\',\'ready\')">' + (o.method === 'local' ? 'Out for delivery' : 'Ready for pickup') + '</button>';
+      if (o.status === 'ready' || o.status === 'shipped' || (o.status === 'to_make' && o.method !== 'ship'))
+        btns += '<button class="btn ghost" onclick="act(\'' + o.order_id + '\',\'done\')">' + (o.method === 'pickup' ? 'Picked up' : 'Delivered') + '</button>';
+      if (o.status !== 'to_make') btns += '<button class="btn ghost" onclick="act(\'' + o.order_id + '\',\'undo\')">Undo</button>';
+      return '<tr><td><strong>' + esc(o.code) + '</strong><div>' + esc(o.name) + '</div><div class="muted">' + esc(o.email) + (o.phone ? '<br>' + esc(o.phone) : '') + '<br>Ordered ' + day(o.created) + '</div></td>'
+        + '<td>' + o.items.map(function (i) { return esc(i.size ? 'Hoodie ' + i.colour + ' ' + i.size : i.colour); }).join('<br>') + '</td>'
+        + '<td>' + (HOW[o.method] || esc(o.method)) + (addr ? '<div class="muted">' + addr + '</div>' : '') + (o.tracking ? '<div class="muted">Tracking ' + esc(o.tracking) + '</div>' : '') + '</td>'
+        + '<td><span class="pill p-' + o.status + '">' + STATUS[o.status] + '</span>' + (o.done_at ? '<div class="muted">' + day(o.done_at) + '</div>' : o.shipped_at ? '<div class="muted">' + day(o.shipped_at) + '</div>' : '') + '</td>'
+        + '<td>' + btns + '</td></tr>';
+    }).join('') + '</tbody></table>';
+  }
+  async function act(id, action, extra) {
+    if (action === 'undo' && !confirm('Put this order back to "To make"?')) return;
+    try {
+      var d = await call('/' + encodeURIComponent(id) + '/status', { method: 'POST', body: JSON.stringify(Object.assign({ action: action }, extra || {})) });
+      toast(d.emailed ? 'Saved. Buyer emailed.' : 'Saved.'); await load();
+    } catch (e) { if (e.message !== 'signed out') toast(e.message, true); }
+  }
+  function ship(id) { var t = prompt('Tracking number (leave blank if none):'); if (t === null) return; act(id, 'shipped', { tracking: t }); }
+  load();
+</script>
+</body>
+</html>
