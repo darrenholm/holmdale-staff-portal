@@ -100,6 +100,7 @@
   <section class="card hidden" id="payCard">
     <div class="total"><span>Total</span><span id="totalAmt">$0</span></div>
     <div class="sub">HST included</div>
+    <div class="set"><label class="k">Postal code (optional, ask if the line allows)</label><input id="postal" placeholder="N0G 2V0" maxlength="10" autocomplete="off" autocapitalize="characters" style="text-transform:uppercase"></div>
     <label class="sub" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="testSale" style="width:auto"> Test sale (prints TEST, kept out of totals)</label>
     <div class="btns">
       <button class="b go" id="cashBtn">Cash</button>
@@ -223,7 +224,7 @@ async function useShift(s) {
 
 // ── Building a sale ─────────────────────────────────────────────────────
 function newSale() {
-  units = []; cardPi = null; busy = false; $('testSale').checked = false;
+  units = []; cardPi = null; busy = false; $('testSale').checked = false; $('postal').value = '';
   status('info', 'New sale', 'Tap the tickets they want.');
   render();
 }
@@ -310,7 +311,18 @@ const items = () => units.map((u) => (u.code === 'youth_upgrade'
 const totalNow = () => units.reduce((n, u) => n + (u.code === 'youth_upgrade' ? u.priceCents : (types.find((x) => x.code === u.code)?.priceCents || 0)), 0);
 
 // ── Cash ────────────────────────────────────────────────────────────────
+// Optional postal code: blank is fine, a typo is caught here, before any money
+// moves (the server refuses a bad one, and a card would already be charged).
+function postalOk() {
+  const v = $('postal').value.toUpperCase().replace(/\s+/g, '');
+  if (!v || /^[A-Z]\d[A-Z]\d[A-Z]\d$|^\d{5}(-?\d{4})?$/.test(v)) return true;
+  status('stop', 'Check the postal code', 'Fix it (A1A 1A1) or clear it, then press Cash or Card.');
+  $('postal').focus();
+  return false;
+}
+
 $('cashBtn').onclick = () => {
+  if (!postalOk()) return;
   const due = totalNow();
   $('cashDue').textContent = money(due); $('tendered').value = ''; $('change').textContent = '';
   const quick = [...new Set([due, ...[20, 50, 100].map((d) => d * 100).filter((v) => v >= due), Math.ceil(due / 2000) * 2000])].sort((a, b) => a - b).slice(0, 3);
@@ -332,6 +344,7 @@ $('cashDone').onclick = () => complete({ method: 'cash' });
 
 // ── Card ────────────────────────────────────────────────────────────────
 $('cardBtn').onclick = async () => {
+  if (!postalOk()) return;
   busy = true; show('cardCard'); $('cardMsg').textContent = 'Sending ' + money(totalNow()) + ' to the reader…';
   try {
     const r = await api('/gate-sales/card/start', { method: 'POST', body: JSON.stringify({ shiftId: shift.id, items: items() }) });
@@ -366,7 +379,7 @@ async function complete(payment) {
   busy = true; clearTimeout(cardTimer);
   status('info', 'Saving the sale…');
   try {
-    const r = await api('/gate-sales/complete', { method: 'POST', body: JSON.stringify({ shiftId: shift.id, items: items(), payment: { ...payment, test: $('testSale').checked } }) });
+    const r = await api('/gate-sales/complete', { method: 'POST', body: JSON.stringify({ shiftId: shift.id, items: items(), postalCode: $('postal').value.trim(), payment: { ...payment, test: $('testSale').checked } }) });
     if (r.duplicate) { status('go', 'Already saved', 'This card payment was already recorded.'); show('doneCard'); return; }
     $('doneMsg').textContent = `Sale ${r.confirmationCode} · ${money(r.totalCents)} ${payment.method}`;
     $('bandList').innerHTML = r.jobs.map((j, i) => `<li id="job${j}">Band ${i + 1}: printing…</li>`).join('');
