@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Ticket Sales by Postal Code — Holmdale Pro Rodeo</title>
+<!--
+  2027 ticket orders grouped by the buyer's postal code: web, Holm Graphics
+  counter and gate sales. Grouped by area (the first 3 characters, e.g. N0G),
+  each area opens to its full codes. Read-only, from /api/ticket-orders.
+  Counts confirmed, paid orders; skips test (sample), voided and refunded ones.
+-->
+<script>
+(function(){
+  const token = localStorage.getItem('auth_token');
+  if (!token) { window.location.href='login.html'; return; }
+  try { const p=JSON.parse(atob(token.split('.')[1])); if(p.exp&&p.exp<Math.floor(Date.now()/1000)) window.location.href='login.html?expired=1'; }
+  catch(e){ window.location.href='login.html'; }
+})();
+</script>
+<style>
+  :root{ --green:#00B74A; --gold:#F5A623; --bg:#111; --panel:#1a1a1a; --line:#333; --txt:#eee; --dim:#888; }
+  *{margin:0;padding:0;box-sizing:border-box;}
+  body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:var(--bg);color:var(--txt);}
+  .header{background:var(--panel);border-bottom:1px solid var(--line);padding:14px 24px;display:flex;align-items:center;justify-content:space-between;}
+  .header h1{font-size:20px;color:var(--green);} .header a{color:var(--dim);text-decoration:none;font-size:14px;margin-left:16px;} .header a:hover{color:#fff;}
+  .container{max-width:1100px;margin:0 auto;padding:20px;}
+  .summary{display:flex;gap:14px;margin-bottom:18px;flex-wrap:wrap;}
+  .scard{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 18px;flex:1;min-width:150px;}
+  .scard .v{font-size:26px;font-weight:800;color:var(--green);} .scard .l{font-size:11px;color:var(--dim);text-transform:uppercase;letter-spacing:1px;}
+  .scard.gold .v{color:var(--gold);}
+  .bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:14px;}
+  .bar label{font-size:12px;color:var(--dim);text-transform:uppercase;letter-spacing:1px;}
+  select,button{background:#222;color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:8px 12px;font-size:14px;}
+  button{cursor:pointer;} button:hover{border-color:var(--green);}
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:6px 18px 12px;}
+  table{width:100%;border-collapse:collapse;}
+  th{color:#999;font-size:11px;text-transform:uppercase;letter-spacing:1px;text-align:left;padding:10px 6px 6px;}
+  th.n,td.n{text-align:right;}
+  td{padding:7px 6px;border-top:1px solid #282828;font-size:14px;}
+  tr.area{cursor:pointer;} tr.area:hover td{background:#202020;}
+  tr.area td:first-child::before{content:'▸ ';color:var(--dim);} tr.area.open td:first-child::before{content:'▾ ';}
+  tr.code td{font-size:13px;color:#bbb;background:#161616;} tr.code td:first-child{padding-left:28px;}
+  .barcell{width:28%;}
+  .barfill{height:10px;background:var(--green);border-radius:3px;min-width:2px;}
+  .missing td{color:var(--gold);}
+  .err{background:#3a2020;color:#f9a;border-radius:10px;padding:14px;margin-bottom:14px;display:none;}
+  .sub{font-size:12px;color:var(--dim);margin-bottom:12px;}
+</style>
+</head>
+<body>
+<div class="header">
+  <h1>📍 Ticket Sales by Postal Code</h1>
+  <div><a href="ticket-sales-report.html">Sales pace report</a><a href="index.html">← Portal</a></div>
+</div>
+
+<div class="container">
+  <div class="err" id="err"></div>
+  <p class="sub">2027 orders, grouped by the first 3 characters of the buyer's postal code (the area, e.g. N0G). Click an area to see its full codes. Test, voided and refunded orders are left out.</p>
+  <div class="summary" id="summary"></div>
+
+  <div class="bar">
+    <label for="src">Sold through</label>
+    <select id="src">
+      <option value="all">All sales</option>
+      <option value="web">Website</option>
+      <option value="counter">Holm Graphics counter</option>
+      <option value="gate">Gate</option>
+    </select>
+    <label for="sort">Sort by</label>
+    <select id="sort">
+      <option value="tickets">Tickets</option>
+      <option value="sales">Sales $</option>
+      <option value="orders">Orders</option>
+      <option value="code">Postal code</option>
+    </select>
+    <button id="csv">Download CSV</button>
+  </div>
+
+  <div class="panel"><table id="tbl"></table></div>
+</div>
+
+<script>
+const API='https://api.holmdalerodeo.ca/api';
+const SEASON=2027;
+const authHdr={'Authorization':'Bearer '+localStorage.getItem('auth_token')};
+const money=v=>'$'+(v||0).toLocaleString('en-CA',{minimumFractionDigits:2,maximumFractionDigits:2});
+const esc=s=>(s==null?'':String(s)).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const $=id=>document.getElementById(id);
+
+let orders=[];
+const open=new Set();
+
+// Where the sale came from. Gate and counter orders say so; anything else is the website.
+const sourceOf=o=>o.source==='gate'?'gate':o.source==='counter'?'counter':'web';
+
+// "N0G 2V0" → area "N0G"; US ZIPs group by their first 3 digits; blank → null.
+function codeOf(o){
+  const v=String(o.customer_postal_code||'').toUpperCase().replace(/\s+/g,'');
+  if(!v) return null;
+  if(/^[A-Z]\d[A-Z]\d[A-Z]\d$/.test(v)) return {area:v.slice(0,3),code:v.slice(0,3)+' '+v.slice(3)};
+  return {area:'US '+v.slice(0,3),code:v};
+}
+
+function counted(o){
+  if(Number(o.season)!==SEASON) return false;
+  if(o.status!=='confirmed'||o.payment_status==='refunded') return false;
+  if(o.is_sample||o.voided_at) return false;
+  return true;
+}
+
+const tixOf=o=>(parseInt(o.quantity_adult)||0)+(parseInt(o.quantity_child)||0);
+const centsOf=o=>Number.isFinite(Number(o.total_cents))&&o.total_cents!=null?Number(o.total_cents):Math.round((parseFloat(o.total_price)||0)*100);
+
+function build(){
+  const src=$('src').value;
+  const list=orders.filter(o=>counted(o)&&(src==='all'||sourceOf(o)===src));
+  const areas={}; const missing={orders:0,tickets:0,cents:0};
+  let tot={orders:0,tickets:0,cents:0};
+  for(const o of list){
+    const t=tixOf(o), c=centsOf(o);
+    tot.orders++; tot.tickets+=t; tot.cents+=c;
+    const pc=codeOf(o);
+    if(!pc){ missing.orders++; missing.tickets+=t; missing.cents+=c; continue; }
+    const a=areas[pc.area]||(areas[pc.area]={area:pc.area,orders:0,tickets:0,cents:0,codes:{}});
+    a.orders++; a.tickets+=t; a.cents+=c;
+    const k=a.codes[pc.code]||(a.codes[pc.code]={code:pc.code,orders:0,tickets:0,cents:0});
+    k.orders++; k.tickets+=t; k.cents+=c;
+  }
+  return {areas:Object.values(areas),missing,tot};
+}
+
+function sorter(){
+  const s=$('sort').value;
+  if(s==='code') return (a,b)=>(a.area||a.code).localeCompare(b.area||b.code);
+  const f=s==='sales'?'cents':s;
+  return (a,b)=>b[f]-a[f]||(a.area||a.code).localeCompare(b.area||b.code);
+}
+
+function render(){
+  const {areas,missing,tot}=build();
+  const withCode=tot.orders-missing.orders;
+  $('summary').innerHTML=`
+    <div class="scard"><div class="v">${areas.length}</div><div class="l">Postal areas</div></div>
+    <div class="scard"><div class="v">${tot.tickets.toLocaleString()}</div><div class="l">Tickets · ${tot.orders} orders</div></div>
+    <div class="scard"><div class="v">${money(tot.cents/100)}</div><div class="l">Sales (HST incl.)</div></div>
+    <div class="scard gold"><div class="v">${tot.orders?Math.round(withCode/tot.orders*100):0}%</div><div class="l">Orders with a postal code</div></div>`;
+
+  const sort=sorter();
+  areas.sort(sort);
+  const maxT=Math.max(1,...areas.map(a=>a.tickets));
+  let html='<tr><th>Area</th><th class="n">Orders</th><th class="n">Tickets</th><th class="n">Sales</th><th class="barcell"></th></tr>';
+  for(const a of areas){
+    const isOpen=open.has(a.area);
+    html+=`<tr class="area${isOpen?' open':''}" data-area="${esc(a.area)}"><td><b>${esc(a.area)}</b> <span style="color:var(--dim);font-size:12px">${Object.keys(a.codes).length} code(s)</span></td>
+      <td class="n">${a.orders}</td><td class="n">${a.tickets}</td><td class="n">${money(a.cents/100)}</td>
+      <td class="barcell"><div class="barfill" style="width:${(a.tickets/maxT*100).toFixed(1)}%"></div></td></tr>`;
+    if(isOpen){
+      for(const k of Object.values(a.codes).sort(sort)){
+        html+=`<tr class="code"><td>${esc(k.code)}</td><td class="n">${k.orders}</td><td class="n">${k.tickets}</td><td class="n">${money(k.cents/100)}</td><td></td></tr>`;
+      }
+    }
+  }
+  if(missing.orders){
+    html+=`<tr class="missing"><td>No postal code</td><td class="n">${missing.orders}</td><td class="n">${missing.tickets}</td><td class="n">${money(missing.cents/100)}</td><td></td></tr>`;
+  }
+  if(!tot.orders) html+='<tr><td colspan="5" style="color:var(--dim)">No 2027 orders for this selection yet.</td></tr>';
+  $('tbl').innerHTML=html;
+}
+
+$('tbl').addEventListener('click',e=>{
+  const tr=e.target.closest('tr.area'); if(!tr) return;
+  const a=tr.dataset.area; open.has(a)?open.delete(a):open.add(a); render();
+});
+$('src').onchange=render;
+$('sort').onchange=render;
+
+// One row per full postal code (plus a "No postal code" row), for a spreadsheet.
+$('csv').onclick=()=>{
+  const {areas,missing}=build();
+  const rows=[['Area','Postal code','Orders','Tickets','Sales (HST incl.)']];
+  for(const a of areas.sort((x,y)=>x.area.localeCompare(y.area))){
+    for(const k of Object.values(a.codes).sort((x,y)=>x.code.localeCompare(y.code))){
+      rows.push([a.area,k.code,k.orders,k.tickets,(k.cents/100).toFixed(2)]);
+    }
+  }
+  if(missing.orders) rows.push(['','(none)',missing.orders,missing.tickets,(missing.cents/100).toFixed(2)]);
+  const csv=rows.map(r=>r.map(v=>/[",\n]/.test(String(v))?'"'+String(v).replace(/"/g,'""')+'"':v).join(',')).join('\r\n');
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));
+  a.download=`rodeo-${SEASON}-tickets-by-postal-code-${$('src').value}.csv`;
+  document.body.appendChild(a); a.click(); a.remove();
+};
+
+async function load(){
+  try{
+    const r=await fetch(API+'/ticket-orders',{headers:authHdr});
+    if(r.status===401||r.status===403){ location.href='login.html?expired=1'; return; }
+    if(!r.ok) throw new Error('API '+r.status);
+    orders=await r.json();
+    if(!Array.isArray(orders)) orders=[];
+  }catch(e){
+    $('err').textContent='Could not load ticket orders ('+e.message+').';
+    $('err').style.display='block';
+  }
+  render();
+}
+load();
+</script>
+</body>
+</html>
